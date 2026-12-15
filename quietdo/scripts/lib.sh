@@ -59,7 +59,7 @@ qd_safe_url() {
   [[ "$1" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?(/[^[:space:]@]*)?$ ]]
 }
 
-QD_DEFAULT_API_URL="https://api.quietdo.com/api"
+QD_DEFAULT_API_URL="https://api.quietdo.com"
 
 # The URL the plugin settings last synced, or production when none was ever set, so
 # qd works from a plain terminal before any Claude Code session.

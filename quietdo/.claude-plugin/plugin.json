@@ -1,6 +1,6 @@
 {
   "name": "quietdo",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Work your QuietDo board from Claude Code: a briefing at session start, change notices, and the qd helper.",
   "author": { "name": "QuietDo", "url": "https://www.quietdo.com" },
   "license": "MIT",
@@ -11,7 +11,7 @@
       "type": "string",
       "title": "QuietDo API URL",
       "description": "Base URL of the QuietDo API",
-      "default": "https://api.quietdo.com/api",
+      "default": "https://api.quietdo.com",
       "required": false
     },
     "autostart": {
