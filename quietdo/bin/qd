@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# qd METHOD PATH [JSON] | qd show <project_id> <task_id> | qd comments <project_id> <task_id> [n]
+# qd briefing | qd start | qd stop | qd link <project URL or id> | qd keys add | qd keys list | qd keys remove <workspace_id>
+unset CLAUDE_PLUGIN_OPTION_API_KEY CLAUDE_PLUGIN_OPTION_MORE_API_KEYS
+. "$(dirname "$0")/../scripts/lib.sh"
+
+ADD_KEY="In a terminal of your own (not in the Claude chat), run \`qd keys add\` and paste the workspace's Claude Code key when it asks."
+NO_KEY="No QuietDo key for this repo's workspace. $ADD_KEY"
+
+cmd_briefing() {
+  [ -n "$(qd_link_value project)" ] || { echo "This repo is not linked to a QuietDo project. Run: qd link <project URL or id>" >&2; exit 1; }
+  qd_key_for "$(qd_link_value workspace)" >/dev/null || { echo "$NO_KEY"; exit 0; }
+  qd_curl GET "$(qd_briefing_path)" || { echo "QuietDo is unreachable." >&2; exit 1; }
+  [ "$QD_CODE" = 200 ] || { echo "QuietDo answered HTTP $QD_CODE." >&2; exit 1; }
+  qd_print_briefing
+  exit 0
+}
+
+session_monitor() {
+  [ -n "$(qd_link_value project)" ] || { echo "This repo is not linked to a QuietDo project. Run: qd link <project URL or id>" >&2; exit 1; }
+  qd_session_file >/dev/null || { echo "The monitor belongs to a Claude Code session: type /quietdo:$1 in the Claude chat." >&2; exit 1; }
+  qd_monitor_alive || { echo "This Claude Code session has no QuietDo monitor to $1. Restart Claude Code to load it (claude -p never runs one)." >&2; exit 1; }
+}
+
+cmd_start() {
+  local headers etag file
+  session_monitor start
+  if [ "$(qd_monitor_mode)" = on ]; then
+    echo "The QuietDo monitor was already running in this session."
+  else
+    qd_write_state "$(qd_session_file)" on || { echo "Could not write to $QD_CONFIG_DIR." >&2; exit 1; }
+    echo "QuietDo monitor started for this session."
+  fi
+  qd_key_for "$(qd_link_value workspace)" >/dev/null || { echo "$NO_KEY"; exit 0; }
+  headers=$(mktemp) || exit 0
+  trap 'rm -f "$headers"' EXIT
+  if QD_HEADER_FILE="$headers" qd_curl GET "$(qd_briefing_path)" && [ "$QD_CODE" = 200 ]; then
+    qd_print_briefing
+    # What was just printed needs no announcement.
+    etag=$(qd_etag_from "$headers")
+    file=$(qd_state_file) && [ -n "$etag" ] && qd_write_state "$file" "$etag"
+  else
+    echo "QuietDo did not answer; the monitor keeps trying."
+  fi
+  exit 0
+}
+
+cmd_stop() {
+  session_monitor stop
+  if [ "$(qd_monitor_mode)" = off ]; then
+    echo "The QuietDo monitor was already stopped in this session."
+  else
+    qd_write_state "$(qd_session_file)" off || { echo "Could not write to $QD_CONFIG_DIR." >&2; exit 1; }
+    echo "QuietDo monitor stopped for this session. /quietdo:start starts it again."
+  fi
+  exit 0
+}
+
+# .quietdo is private to each clone: keep it out of git, never failing the link over it.
+ignore_link_file() {
+  local root="$1" file="$1/.gitignore" sep=""
+  if ! git -C "$root" check-ignore -q --no-index .quietdo 2>/dev/null; then
+    [ -s "$file" ] && [ -n "$(tail -c 1 "$file" 2>/dev/null)" ] && sep=$'\n'
+    if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; } \
+      || ! { printf '%s.quietdo\n' "$sep" >> "$file"; } 2>/dev/null; then
+      echo "Could not update $file. Add this line to it yourself, so .quietdo is not committed: .quietdo"
+    else
+      echo "Added .quietdo to $file."
+    fi
+  fi
+  if git -C "$root" ls-files --error-unmatch .quietdo >/dev/null 2>&1; then
+    echo ".quietdo is already tracked by git, so ignoring it has no effect yet. From $root, run: git rm --cached .quietdo"
+  fi
+}
+
+cmd_link() {
+  local ref="$1" id root file key ws tmp
+  [ -n "$ref" ] || { echo "Usage: qd link <project URL or id>" >&2; exit 1; }
+  ref="${ref%%[?#]*}"
+  ref="${ref%/}"
+  case "$ref" in
+    */projects/*) id="${ref#*/projects/}"; id="${id%%/*}" ;;
+    */*) id="${ref##*/}" ;;
+    *) id="$ref" ;;
+  esac
+  qd_valid_id "$id" || { echo "That does not look like a QuietDo project." >&2; exit 1; }
+  root=$(qd_root) || { echo "Run this inside the git repo you want to link." >&2; exit 1; }
+  [ -L "$root/.quietdo" ] && { echo "Refused: $root/.quietdo is a symlink. Remove it and link again." >&2; exit 1; }
+  while IFS= read -r file; do
+    key=$(head -n 1 "$file" | tr -d '\r\n')
+    qd_curl GET "/projects/$id" "" "$key" || continue
+    [ "$QD_CODE" = 200 ] || continue
+    ws=$(printf '%s' "$QD_BODY" | sed -n 's/.*"workspace_id":"\([^"]*\)".*/\1/p')
+    qd_valid_id "$ws" || continue
+    tmp=$(mktemp "$root/.quietdo.XXXXXX") || { echo "Could not write $root/.quietdo." >&2; exit 1; }
+    printf 'project=%s\nworkspace=%s\n' "$id" "$ws" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$root/.quietdo" \
+      || { rm -f "$tmp"; echo "Could not write $root/.quietdo." >&2; exit 1; }
+    echo "Linked $root to QuietDo project $id (workspace $ws)."
+    ignore_link_file "$root"
+    exit 0
+  done < <(qd_key_files)
+  echo "None of your stored QuietDo keys reaches that project. $ADD_KEY"
+  exit 1
+}
+
+cmd_get() {
+  qd_curl GET "$1" || { echo "QuietDo is unreachable." >&2; exit 1; }
+  [ "$QD_CODE" = 200 ] && return 0
+  [ -n "$QD_BODY" ] && printf '%s\n' "$QD_BODY" | tr -d '\000-\010\013-\037\177' | head -c 300 && echo
+  echo "HTTP $QD_CODE" >&2
+  exit 1
+}
+
+render() {
+  command -v python3 >/dev/null 2>&1 || { cat; echo; echo "(qd: python3 not found, printed the raw answer)" >&2; return 0; }
+  python3 -I "$(dirname "$0")/../scripts/render.py" "$@"
+}
+
+task_path() {
+  qd_valid_id "$1" && qd_valid_id "$2" || { echo "Usage: qd $3 <project_id> <task_id>$4 (ids as the briefing gives them)" >&2; exit 1; }
+  printf '/projects/%s/tasks/%s' "$1" "$2"
+}
+
+cmd_show() {
+  local path
+  path=$(task_path "$1" "$2" show "") || exit 1
+  qd_linked_key
+  cmd_get "$path"
+  printf '%s' "$QD_BODY" | render task
+}
+
+cmd_comments() {
+  local path n="${3:-5}" last pages
+  path=$(task_path "$1" "$2" comments " [n]") || exit 1
+  case "$n" in "" | *[!0-9]*) echo "Usage: qd comments <project_id> <task_id> [n]" >&2; exit 1 ;; esac
+  [ "$n" -gt 25 ] && n=25
+  qd_linked_key
+  cmd_get "$path/comments"
+  pages="$QD_BODY"
+  last=$(printf '%s' "$QD_BODY" | sed -n 's/.*"last":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  if [ -n "$last" ] && [ "$last" -gt 1 ]; then
+    cmd_get "$path/comments?page=$last"
+    pages="$QD_BODY"
+    cmd_get "$path/comments?page=$((last - 1))"
+    pages="$pages"$'\036'"$QD_BODY"
+  fi
+  printf '%s' "$pages" | render comments "$n"
+}
+
+qd_linked_key() {
+  [ -n "$(qd_link_value workspace)" ] || { echo "This repo is not linked to a QuietDo project. Run: qd link <project URL or id>" >&2; exit 1; }
+  qd_key_for "$(qd_link_value workspace)" >/dev/null || { echo "$NO_KEY"; exit 1; }
+}
+
+cmd_request() {
+  [ -n "$(qd_link_value workspace)" ] || { echo "This repo is not linked to a QuietDo project. Run: qd link <project URL or id>" >&2; exit 1; }
+  qd_key_for "$(qd_link_value workspace)" >/dev/null || { echo "$NO_KEY"; exit 1; }
+  local code before=""
+  if [ "$1" != GET ]; then
+    qd_begin_write
+    trap qd_end_write EXIT
+    before=$(qd_briefing_etag)
+  fi
+  qd_curl "$1" "$2" "${3:-}" || { echo "QuietDo is unreachable." >&2; exit 1; }
+  [ -n "$QD_BODY" ] && printf '%s\n' "$QD_BODY"
+  code="$QD_CODE"
+  case "$code" in 2??) [ "$1" = GET ] || qd_refresh_baseline "$before" ;; esac
+  case "$code" in 2??) exit 0 ;; *) echo "HTTP $code" >&2; exit 1 ;; esac
+}
+
+# The key is read from stdin, never from argv, which lands in shell history and process lists.
+cmd_keys_add() {
+  local key kind ws name
+  qd_api_url >/dev/null || exit 1
+  if [ -t 0 ]; then
+    printf 'Paste the Claude Code key (input is hidden): ' >&2
+    IFS= read -rs key || key=""
+    echo >&2
+  else
+    IFS= read -r key || [ -n "$key" ] || key=""
+  fi
+  key=$(printf '%s' "$key" | tr -d '[:space:]')
+  [[ "$key" =~ ^qd_[A-Za-z0-9_-]{20,}$ ]] || { key=""; echo "That does not look like a QuietDo key (qd_ followed by a long code). Nothing was stored." >&2; exit 1; }
+  qd_curl GET /me "" "$key" || { key=""; echo "QuietDo is unreachable. Nothing was stored." >&2; exit 1; }
+  case "$QD_CODE" in
+    200) ;;
+    401) key=""; echo "QuietDo refused that key: it is unknown, revoked or expired. Nothing was stored." >&2; exit 1 ;;
+    *) key=""; echo "QuietDo answered HTTP $QD_CODE. Nothing was stored." >&2; exit 1 ;;
+  esac
+  kind=$(printf '%s' "$QD_BODY" | qd_json_field kind)
+  ws=$(printf '%s' "$QD_BODY" | qd_json_field integration_workspace_id)
+  if [ "$kind" != integration ] || ! qd_valid_id "$ws"; then
+    key=""
+    echo "That is a personal key, not a Claude Code key. In QuietDo open Settings > API keys and create one with \"Acts as: Claude Code\". Nothing was stored." >&2
+    exit 1
+  fi
+  name=$(qd_workspace_name "$ws" "$key")
+  if ! qd_store_key "$ws" "$key" "$name"; then
+    key=""
+    echo "Could not write to $QD_STORED_DIR." >&2
+    exit 1
+  fi
+  echo "Stored the key ${key:0:8}... for workspace ${name:-$ws} ($ws)."
+  key=""
+  exit 0
+}
+
+cmd_keys_list() {
+  local file ws key name found=""
+  while IFS= read -r file; do
+    ws="${file##*/}"
+    qd_valid_id "$ws" || continue
+    key=$(head -n 1 "$file" | tr -d '\r\n')
+    name=$(sed -n 2p "$file" | qd_clean_name)
+    printf '%s\t%s\t%s...\n' "$ws" "${name:--}" "${key:0:8}"
+    found=1
+  done < <(qd_key_files)
+  key=""
+  [ -n "$found" ] || echo "No QuietDo keys yet. $ADD_KEY"
+  exit 0
+}
+
+cmd_keys_remove() {
+  local ws="$1"
+  qd_valid_id "$ws" || { echo "Usage: qd keys remove <workspace_id> (as qd keys list shows it)" >&2; exit 1; }
+  [ -f "$QD_STORED_DIR/$ws" ] || { echo "No stored key for workspace $ws." >&2; exit 1; }
+  rm -f "$QD_STORED_DIR/$ws" || { echo "Could not remove the key for workspace $ws." >&2; exit 1; }
+  echo "Removed the stored key for workspace $ws."
+  exit 0
+}
+
+cmd_keys() {
+  case "${1:-}" in
+    add) cmd_keys_add ;;
+    "" | list) cmd_keys_list ;;
+    remove) cmd_keys_remove "${2:-}" ;;
+    *) echo "Usage: qd keys [list] | qd keys add | qd keys remove <workspace_id>" >&2; exit 1 ;;
+  esac
+}
+
+case "${1:-}" in
+  keys) cmd_keys "${2:-}" "${3:-}" ;;
+  briefing) cmd_briefing ;;
+  show) cmd_show "${2:-}" "${3:-}" ;;
+  comments) cmd_comments "${2:-}" "${3:-}" "${4:-}" ;;
+  start | stop)
+    [ -z "${2:-}" ] || { echo "Usage: qd $1 (the board monitor, not a task)" >&2; exit 1; }
+    "cmd_$1" ;;
+  link) cmd_link "${2:-}" ;;
+  GET | POST | PATCH | PUT | DELETE)
+    [ -n "${2:-}" ] || { echo "Usage: qd METHOD PATH [JSON]" >&2; exit 1; }
+    cmd_request "$1" "$2" "${3:-}" ;;
+  *) echo "Usage: qd METHOD PATH [JSON] | qd show <project_id> <task_id> | qd comments <project_id> <task_id> [n] | qd briefing | qd start | qd stop | qd link <project URL or id> | qd keys add | qd keys list | qd keys remove <workspace_id>" >&2; exit 1 ;;
+esac

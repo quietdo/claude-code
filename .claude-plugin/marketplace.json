@@ -1,0 +1,8 @@
+{
+  "name": "quietdo",
+  "description": "QuietDo plugins for Claude Code",
+  "owner": { "name": "QuietDo" },
+  "plugins": [
+    { "name": "quietdo", "source": "./quietdo", "description": "QuietDo board briefing and API helper for Claude Code" }
+  ]
+}

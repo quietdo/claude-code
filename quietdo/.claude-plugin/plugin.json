@@ -1,0 +1,25 @@
+{
+  "name": "quietdo",
+  "version": "0.9.0",
+  "description": "Work your QuietDo board from Claude Code: a briefing at session start, change notices, and the qd helper.",
+  "author": { "name": "QuietDo", "url": "https://www.quietdo.com" },
+  "license": "MIT",
+  "repository": "https://github.com/quietdo/claude-code",
+  "homepage": "https://www.quietdo.com/claude-code",
+  "userConfig": {
+    "api_url": {
+      "type": "string",
+      "title": "QuietDo API URL",
+      "description": "Base URL of the QuietDo API",
+      "default": "https://api.quietdo.com/api",
+      "required": false
+    },
+    "autostart": {
+      "type": "boolean",
+      "title": "Start the monitor with Claude",
+      "description": "On: the board monitor runs as soon as Claude Code starts. Off: it waits until you run /quietdo:start. Either way /quietdo:stop stops it for the session. Applies from the next session",
+      "default": true,
+      "required": false
+    }
+  }
+}

@@ -1,0 +1,7 @@
+[
+  {
+    "name": "quietdo-board",
+    "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/monitor.sh\"",
+    "description": "Tells Claude when something changed on the linked QuietDo project's board"
+  }
+]
